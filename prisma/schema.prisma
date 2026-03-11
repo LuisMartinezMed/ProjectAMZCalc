@@ -1,0 +1,168 @@
+// ============================================================
+// Amazon Store Manager — Database Schema
+// Designed for radical scalability: categories, products,
+// inventory, sales, expenses with flexible attributes.
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ──────────────────────────────────────────────
+// CATEGORIES — Hierarchical (self-referencing)
+// ──────────────────────────────────────────────
+model Category {
+  id          Int        @id @default(autoincrement())
+  name        String     @db.VarChar(255)
+  slug        String     @unique @db.VarChar(255)
+  description String?
+  parentId    Int?
+  parent      Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children    Category[] @relation("CategoryHierarchy")
+  products    Product[]
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  @@index([parentId])
+  @@index([slug])
+  @@map("categories")
+}
+
+// ──────────────────────────────────────────────
+// PRODUCTS — Core entity with flexible JSONB attributes
+// ──────────────────────────────────────────────
+model Product {
+  id          Int      @id @default(autoincrement())
+  sku         String   @unique @db.VarChar(100)
+  asin        String   @unique @db.VarChar(20)
+  title       String   @db.VarChar(500)
+  description String?
+  basePrice   Decimal  @db.Decimal(10, 2) // Sourcing / purchase price
+  salePrice   Decimal  @db.Decimal(10, 2) // Current listing price on Amazon
+  categoryId  Int
+  category    Category @relation(fields: [categoryId], references: [id])
+
+  // Flexible attributes — scales across any category
+  // Examples: { "size": "2.25 oz", "scent": "Unscented", "format": "Gel" }
+  //           { "voltage": "110V", "color": "Black", "weight_kg": 1.5 }
+  attributes Json? @db.JsonB
+
+  imageUrl    String?
+  isActive    Boolean  @default(true)
+  stockOnHand Int      @default(0) // Denormalized for fast reads
+
+  inventoryMovements InventoryMovement[]
+  sales              Sale[]
+  expenses           Expense[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([categoryId])
+  @@index([asin])
+  @@index([sku])
+  @@index([isActive])
+  @@map("products")
+}
+
+// ──────────────────────────────────────────────
+// INVENTORY — Movement tracking (entries/exits)
+// ──────────────────────────────────────────────
+enum MovementType {
+  INBOUND    // Purchase / restock
+  OUTBOUND   // Sale fulfilled
+  ADJUSTMENT // Manual correction
+  RETURN     // Customer return
+}
+
+model InventoryMovement {
+  id        Int          @id @default(autoincrement())
+  productId Int
+  product   Product      @relation(fields: [productId], references: [id])
+  type      MovementType
+  quantity  Int          // Positive for IN, negative for OUT
+  unitCost  Decimal      @db.Decimal(10, 2) // COGS per unit at time of movement
+  notes     String?
+  reference String?      @db.VarChar(255) // PO number, order ID, etc.
+  createdAt DateTime     @default(now())
+
+  @@index([productId])
+  @@index([type])
+  @@index([createdAt])
+  @@map("inventory_movements")
+}
+
+// ──────────────────────────────────────────────
+// SALES — Per-unit sale records with Amazon fee tracking
+// ──────────────────────────────────────────────
+enum FulfillmentChannel {
+  FBA // Fulfilled by Amazon
+  FBM // Fulfilled by Merchant
+}
+
+enum SaleStatus {
+  PENDING
+  SHIPPED
+  DELIVERED
+  RETURNED
+  CANCELLED
+}
+
+model Sale {
+  id        Int                @id @default(autoincrement())
+  productId Int
+  product   Product            @relation(fields: [productId], references: [id])
+  orderId   String             @db.VarChar(50) // Amazon Order ID
+  quantity  Int
+  salePrice Decimal            @db.Decimal(10, 2) // Price per unit sold
+  channel   FulfillmentChannel @default(FBA)
+  status    SaleStatus         @default(PENDING)
+
+  // Cost breakdown per unit
+  cogs         Decimal @db.Decimal(10, 2) // Cost of Goods Sold at time of sale
+  amazonFees   Decimal @db.Decimal(10, 2) // Total Amazon fees (referral + FBA/FBM)
+  shippingCost Decimal @db.Decimal(10, 2) @default(0) // Shipping to customer (FBM) or to FBA warehouse
+  otherCosts   Decimal @db.Decimal(10, 2) @default(0) // Packaging, prep, etc.
+
+  // Detailed fee breakdown for auditing
+  // { "referralFee": 2.55, "fbaFee": 3.22, "storageFee": 0.10, ... }
+  feeBreakdown Json? @db.JsonB
+
+  // Computed profit: (salePrice * quantity) - cogs - amazonFees - shippingCost - otherCosts
+  profit Decimal @db.Decimal(10, 2)
+
+  soldAt    DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([productId])
+  @@index([orderId])
+  @@index([status])
+  @@index([soldAt])
+  @@index([channel])
+  @@map("sales")
+}
+
+// ──────────────────────────────────────────────
+// EXPENSES — Operational costs (general or per-product)
+// ──────────────────────────────────────────────
+model Expense {
+  id          Int      @id @default(autoincrement())
+  productId   Int?     // Nullable: expense can be general (not tied to a product)
+  product     Product? @relation(fields: [productId], references: [id])
+  category    String   @db.VarChar(100) // "advertising", "storage", "packaging", "shipping_to_fba", "tools", etc.
+  amount      Decimal  @db.Decimal(10, 2)
+  description String?
+  date        DateTime
+  createdAt   DateTime @default(now())
+
+  @@index([productId])
+  @@index([category])
+  @@index([date])
+  @@map("expenses")
+}

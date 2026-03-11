@@ -1,0 +1,15 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --amazon-orange: #ff9900;
+  --amazon-blue: #232f3e;
+  --amazon-light: #37475a;
+  --amazon-dark: #131921;
+}
+
+body {
+  font-family: system-ui, -apple-system, sans-serif;
+  background-color: #f5f5f5;
+}
